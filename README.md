@@ -4,7 +4,7 @@ Lets cooperating menu-bar apps share one icon. Each app describes its part of th
 been running longest shows a single icon, and its menu holds every running app's section. An app on its
 own shows its own icon and menu, exactly as if it didn't share.
 
-Used by [MXSwipe](https://github.com/mstallone/mxswipe) and [RetinaShot](https://github.com/mstallone/retinashot).
+Used by [MXSwipe](https://github.com/mstallone/mxswipe) and [Carbon](https://github.com/mstallone/carbon).
 
 <p align="center">
   <picture>

@@ -250,6 +250,8 @@ final class FlushMenuRowView: NSView, MenuRow {
         selection.layer?.cornerRadius = 6
         selection.layer?.cornerCurve = .continuous
         selection.translatesAutoresizingMaskIntoConstraints = false
+        // Placed by hand for the draw it is made in, which layout has already passed; the constraints keep it there.
+        selection.frame = bounds.insetBy(dx: MenuMetrics.highlightInset, dy: 0)
         addSubview(selection, positioned: .below, relativeTo: label)
         NSLayoutConstraint.activate([
             selection.leadingAnchor.constraint(equalTo: leadingAnchor, constant: MenuMetrics.highlightInset),
