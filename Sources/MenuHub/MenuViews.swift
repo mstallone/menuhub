@@ -20,6 +20,22 @@ enum MenuMetrics {
     static let rowHeight: CGFloat = 24
 }
 
+/// The sizes Auto Layout worked out for rows, by what they show. Every row is built again each time the menu is,
+/// and measuring was most of that work; a row showing the same thing measures the same.
+@MainActor
+enum RowSizes {
+    private static var sizes: [AnyHashable: NSSize] = [:]
+
+    static func size(for content: AnyHashable, measure: () -> NSSize) -> NSSize {
+        let key: [AnyHashable] = [content, NSFont.menuFont(ofSize: 0).pointSize]
+        if let size = sizes[key] { return size }
+        if sizes.count > 500 { sizes.removeAll() }  // texts that keep changing, like a battery level
+        let size = measure()
+        sizes[key] = size
+        return size
+    }
+}
+
 /// A heading row. A view rather than a disabled item, so it reads in full-strength text and never
 /// highlights. It starts where the checkmarks do, left of the item titles, and ends with the key equivalents.
 final class MenuHeaderView: NSView, MenuRow {
@@ -92,7 +108,7 @@ final class MenuHeaderView: NSView, MenuRow {
         bottom.constraint(equalTo: bottomAnchor, constant: -4).isActive = true
 
         // The menu widens the row to its own width; the fitting width is only the minimum it asks for.
-        let fitting = fittingSize
+        let fitting = RowSizes.size(for: header) { fittingSize }
         setFrameSize(NSSize(width: max(frame.width, fitting.width), height: fitting.height))
         setAccessibilityLabel(accessibility)
     }
@@ -152,7 +168,8 @@ final class FlushMenuRowView: NSView, MenuRow {
     private var detail: String?
     var content: AnyHashable { [title, detail] }
 
-    private let selection = NSVisualEffectView()
+    /// Made when the row is first highlighted: most rows of most menus never are.
+    private var selection: NSVisualEffectView?
     private let label = NSTextField(labelWithString: "")
     private var capsule: CapsuleView?
     private var labelEnd: NSLayoutConstraint?
@@ -164,23 +181,10 @@ final class FlushMenuRowView: NSView, MenuRow {
         super.init(frame: NSRect(x: 0, y: 0, width: 100, height: MenuMetrics.rowHeight))
         autoresizingMask = .width
 
-        selection.material = .selection
-        selection.state = .active
-        selection.isEmphasized = true
-        selection.wantsLayer = true
-        selection.layer?.cornerRadius = 6
-        selection.layer?.cornerCurve = .continuous
-        selection.isHidden = true
         label.font = .menuFont(ofSize: 0)
-        for view in [selection, label] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(view)
-        }
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
         NSLayoutConstraint.activate([
-            selection.leadingAnchor.constraint(equalTo: leadingAnchor, constant: MenuMetrics.highlightInset),
-            selection.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -MenuMetrics.highlightInset),
-            selection.topAnchor.constraint(equalTo: topAnchor),
-            selection.bottomAnchor.constraint(equalTo: bottomAnchor),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: MenuMetrics.leading),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -216,7 +220,7 @@ final class FlushMenuRowView: NSView, MenuRow {
             labelEnd = label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -MenuMetrics.trailing)
         }
         labelEnd?.isActive = true
-        frame.size.width = max(frame.width, fittingSize.width)
+        frame.size.width = max(frame.width, RowSizes.size(for: content) { fittingSize }.width)
         setAccessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
     }
 
@@ -229,11 +233,31 @@ final class FlushMenuRowView: NSView, MenuRow {
     /// The menu redraws the row when its highlight changes.
     override func viewWillDraw() {
         let highlighted = enclosingMenuItem?.isHighlighted == true
-        selection.isHidden = !highlighted
+        if highlighted, selection == nil { addSelection() }
+        selection?.isHidden = !highlighted
         label.textColor = enclosingMenuItem?.isEnabled == false ? .tertiaryLabelColor
             : highlighted ? .selectedMenuItemTextColor : .labelColor
         capsule?.isHighlighted = highlighted
         super.viewWillDraw()
+    }
+
+    private func addSelection() {
+        let selection = NSVisualEffectView()
+        selection.material = .selection
+        selection.state = .active
+        selection.isEmphasized = true
+        selection.wantsLayer = true
+        selection.layer?.cornerRadius = 6
+        selection.layer?.cornerCurve = .continuous
+        selection.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(selection, positioned: .below, relativeTo: label)
+        NSLayoutConstraint.activate([
+            selection.leadingAnchor.constraint(equalTo: leadingAnchor, constant: MenuMetrics.highlightInset),
+            selection.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -MenuMetrics.highlightInset),
+            selection.topAnchor.constraint(equalTo: topAnchor),
+            selection.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        self.selection = selection
     }
 
     override func mouseUp(with event: NSEvent) {

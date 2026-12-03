@@ -153,6 +153,38 @@ final class MenuLayoutTests: XCTestCase {
         XCTAssertFalse(microphone.submenu?.autoenablesItems ?? true)
     }
 
+    func testAnOpenMenuKeepsItsSubmenusWhenUpdated() {
+        func verbatim(usingBuiltIn: Bool, revision: Int) -> Member {
+            var member = member("Verbatim", pid: 3)
+            member.revision = revision
+            member.items = [.submenu("Microphone", items: [.action("System Default", isOn: !usingBuiltIn) {},
+                                                           .action("Built-in", isOn: usingBuiltIn) {}])]
+            return member
+        }
+        let shown = NSMenu(), fresh = NSMenu()
+        MenuHub.populate(shown, with: [verbatim(usingBuiltIn: false, revision: 1)], canCheckForUpdates: true, target: nil)
+        let submenu = shown.items[0].submenu, rows = submenu?.items
+        MenuHub.populate(fresh, with: [verbatim(usingBuiltIn: true, revision: 2)], canCheckForUpdates: true, target: nil)
+        MenuHub.show(fresh, in: shown, whileOpen: true)
+        XCTAssertTrue(shown.items[0].submenu === submenu)
+        XCTAssertEqual(submenu?.items, rows)
+        XCTAssertEqual(submenu?.items.map(\.state), [.off, .on])
+    }
+
+    func testAnOpenMenuIsLeftAloneWhenNothingChanged() {
+        let shown = NSMenu(), fresh = NSMenu()
+        let members = [member("MXSwipe", pid: 1), member("Verbatim", pid: 3)]
+        MenuHub.populate(shown, with: members, canCheckForUpdates: true, target: nil)
+        MenuHub.populate(fresh, with: members, canCheckForUpdates: true, target: nil)
+        var changes = 0
+        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didChangeItemNotification, object: shown, queue: nil) { _ in
+            MainActor.assumeIsolated { changes += 1 }
+        }
+        MenuHub.show(fresh, in: shown, whileOpen: true)
+        NotificationCenter.default.removeObserver(observer)
+        XCTAssertEqual(changes, 0)
+    }
+
     func testARowUpdatedInPlaceKeepsItsWidth() {
         let header = MenuHeaderView(MenuHeader(title: "MX Master 4", detail: .status("Connecting…")))
         header.setFrameSize(NSSize(width: 300, height: header.frame.height))

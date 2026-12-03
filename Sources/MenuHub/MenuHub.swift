@@ -25,6 +25,8 @@ public final class MenuHub: NSObject {
     /// Redraws the icon while the member whose symbol is shown asks for the moving wave.
     private var waveTimer: Timer?
     private var wave = (active: true, description: "")
+    /// What the still icon on the button shows, so it is drawn again only when that changes.
+    private var shownIcon: [String]?
     private let menu = NSMenu()
     private var menuDelegate: MenuDelegate?
     private var menuIsOpen = false
@@ -129,8 +131,11 @@ public final class MenuHub: NSObject {
             guard info["target"] as? Int32 == mine.pid else { return }
             if info["quit"] as? Bool == true { return NSApp.terminate(nil) }
             // A click on a menu drawn from an earlier description is dropped rather than misrouted.
-            guard info["revision"] as? Int == mine.revision, let path = info["item"] as? [Int] else { return }
-            MenuItem.at(path, in: mine.items)?.action.perform()
+            guard info["revision"] as? Int == mine.revision, let path = info["item"] as? [Int],
+                  let action = MenuItem.at(path, in: mine.items)?.action else { return }
+            // Performed from the run loop, not from here: an action that opens a dialog would otherwise hold up
+            // every later message from the menu until the dialog closed.
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { action.perform() } }
         case .hubLeave:
             forget { $0 == sender }
         case .hubCheckForUpdates:
@@ -196,12 +201,18 @@ public final class MenuHub: NSObject {
         guard let finished = updateRound, finished.id == round else { return }
         updateRound = nil
         guard let summary = finished.summary else { return }
-        NSApp.activate()
-        let alert = NSAlert()
-        alert.messageText = summary.title
-        alert.informativeText = summary.text
-        alert.icon = Self.stackedIcon(finished.apps.compactMap { NSRunningApplication(processIdentifier: $0)?.icon })
-        alert.runModal()
+        // Shown from the run loop, not from here: a round often ends inside a Task, and an alert opened in one
+        // holds up every other task on the main actor, the app's own among them, until it is dismissed.
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated {
+                NSApp.activate()
+                let alert = NSAlert()
+                alert.messageText = summary.title
+                alert.informativeText = summary.text
+                alert.icon = Self.stackedIcon(finished.apps.compactMap { NSRunningApplication(processIdentifier: $0)?.icon })
+                alert.runModal()
+            }
+        }
     }
 
     /// The apps' icons overlapping from the top left, for an alert that speaks for all of them.
@@ -227,6 +238,7 @@ public final class MenuHub: NSObject {
         if isHost, statusItem == nil {
             statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
             statusItem?.menu = menu
+            shownIcon = nil
             Self.logger.notice("Showing the menu-bar icon")
         } else if !isHost, let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
@@ -243,19 +255,27 @@ public final class MenuHub: NSObject {
                 animateWave(active: member.isActive, description: description)
             } else {
                 stopWave()
-                button.image = Self.icon(name, active: member.isActive, description: description)
+                show(icon: name, active: member.isActive, description: description, on: button)
             }
             button.toolTip = member.toolTip
         } else {
             stopWave()
-            button.image = Self.icon("square.grid.2x2", active: members.contains(where: \.isActive),
-                                     description: members.map(\.name).formatted(.list(type: .and)))
+            show(icon: "square.grid.2x2", active: members.contains(where: \.isActive),
+                 description: members.map(\.name).formatted(.list(type: .and)), on: button)
             button.toolTip = nil
         }
         if menuIsOpen { build() }
     }
 
+    private func show(icon name: String, active: Bool, description: String, on button: NSStatusBarButton) {
+        let icon = [name, active ? "active" : "inactive", description]
+        guard icon != shownIcon else { return }
+        button.image = Self.icon(name, active: active, description: description)
+        shownIcon = icon
+    }
+
     private func animateWave(active: Bool, description: String) {
+        shownIcon = nil
         wave = (active, description)
         drawWave()
         guard waveTimer == nil else { return }
@@ -333,10 +353,11 @@ public final class MenuHub: NSObject {
 
     /// Moves the rows built in `fresh` into `menu`. Replacing the items of an open menu makes AppKit measure it
     /// again, and it jumps to another width, so an open menu with the same rows is updated in place instead.
+    /// Submenus are updated the same way, so one that is open stays the menu it was.
     static func show(_ fresh: NSMenu, in menu: NSMenu, whileOpen: Bool) {
         let items = fresh.items
         fresh.removeAllItems()
-        menu.autoenablesItems = false  // as on `fresh`: items are enabled as described, not by AppKit
+        if menu.autoenablesItems { menu.autoenablesItems = false }  // as on `fresh`: items are enabled as described, not by AppKit
         if whileOpen, menu.items.count == items.count, zip(menu.items, items).allSatisfy(isSameKind) {
             for (item, new) in zip(menu.items, items) { update(item, to: new) }
         } else {
@@ -351,24 +372,22 @@ public final class MenuHub: NSObject {
             && item.view.map { type(of: $0) } == new.view.map { type(of: $0) }
     }
 
+    /// Writes only what differs: every write to an item of an open menu makes AppKit look at that row again.
     private static func update(_ item: NSMenuItem, to new: NSMenuItem) {
         if let row = new.view as? MenuRow, let old = item.view as? MenuRow, old.content != row.content {
             old.show(contentOf: row)
         }
         if item.title != new.title { item.title = new.title }
         if #available(macOS 14.4, *), item.subtitle != new.subtitle { item.subtitle = new.subtitle }
-        item.state = new.state
-        item.isEnabled = new.isEnabled
-        item.keyEquivalent = new.keyEquivalent
-        item.keyEquivalentModifierMask = new.keyEquivalentModifierMask
-        item.isAlternate = new.isAlternate
-        item.target = new.target
-        item.action = new.action
-        item.representedObject = new.representedObject
-        if let submenu = new.submenu {
-            new.submenu = nil
-            item.submenu = submenu
-        }
+        if item.state != new.state { item.state = new.state }
+        if item.isEnabled != new.isEnabled { item.isEnabled = new.isEnabled }
+        if item.keyEquivalent != new.keyEquivalent { item.keyEquivalent = new.keyEquivalent }
+        if item.keyEquivalentModifierMask != new.keyEquivalentModifierMask { item.keyEquivalentModifierMask = new.keyEquivalentModifierMask }
+        if item.isAlternate != new.isAlternate { item.isAlternate = new.isAlternate }
+        if item.target !== new.target { item.target = new.target }
+        if item.action != new.action { item.action = new.action }
+        if item.representedObject as? Choice != new.representedObject as? Choice { item.representedObject = new.representedObject }
+        if let submenu = new.submenu, let shown = item.submenu { show(submenu, in: shown, whileOpen: true) }
     }
 
     /// Fills `menu` with the members' sections. On its own, an app gets its section, its version, Check for
@@ -451,7 +470,7 @@ public final class MenuHub: NSObject {
         }
     }
 
-    private struct Choice {
+    private struct Choice: Equatable {
         let pid: Int32
         let revision: Int
         /// The item's path through nested submenus; nil for the app's Quit item.
